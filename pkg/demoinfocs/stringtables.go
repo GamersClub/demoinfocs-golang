@@ -45,6 +45,13 @@ func (p *parser) updatePlayerFromRawIfExists(index int, raw common.PlayerInfo) {
 		return
 	}
 
+	// Userinfo of a slot's other occupant must not rename the current one.
+	if pl.Entity != nil {
+		if steamID := controllerSteamID(pl.Entity); steamID != 0 && raw.XUID != 0 && raw.XUID != steamID {
+			return
+		}
+	}
+
 	oldName := pl.Name
 	newName := raw.Name
 	nameChanged := !pl.IsBot && !raw.IsFakePlayer && raw.GUID != "BOT" && oldName != newName

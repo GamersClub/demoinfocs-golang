@@ -340,8 +340,32 @@ func (p *parser) bindPlayers() {
 	})
 }
 
-func (p *parser) getOrCreatePlayer(entityID int, rp *common.PlayerInfo) (isNew bool, player *common.Player) {
+// controllerSteamID is the account a player controller belongs to, 0 for bots
+// and when the property is missing.
+func controllerSteamID(controllerEntity st.Entity) uint64 {
+	val, ok := controllerEntity.PropertyValue("m_steamID")
+	if !ok {
+		return 0
+	}
+
+	steamID, _ := val.Any.(uint64)
+
+	return steamID
+}
+
+// ownedByAnotherAccount reports whether player is somebody else than steamID.
+// A slot keeps its controller entity and user ID when a player leaves and
+// another one joins, so the player found for them may be the previous one.
+func ownedByAnotherAccount(player *common.Player, steamID uint64) bool {
+	return player != nil && steamID != 0 && player.SteamID64 != 0 && player.SteamID64 != steamID
+}
+
+func (p *parser) getOrCreatePlayer(entityID int, rp *common.PlayerInfo, steamID uint64) (isNew bool, player *common.Player) {
 	player = p.gameState.playersByEntityID[entityID]
+	if ownedByAnotherAccount(player, steamID) {
+		player = nil
+	}
+
 	userID := -1
 
 	if rp != nil {
@@ -355,6 +379,9 @@ func (p *parser) getOrCreatePlayer(entityID int, rp *common.PlayerInfo) (isNew b
 	if player == nil {
 		if rp != nil {
 			player = p.gameState.playersByUserID[userID]
+			if ownedByAnotherAccount(player, steamID) {
+				player = nil
+			}
 
 			if player == nil {
 				isNew = true
@@ -392,7 +419,20 @@ func (p *parser) getOrCreatePlayerFromControllerEntity(controllerEntity st.Entit
 	p.gameState.playerControllerEntities[controllerEntityID] = controllerEntity
 
 	rp := p.rawPlayers[controllerEntityID-1]
-	_, player := p.getOrCreatePlayer(controllerEntityID, rp)
+
+	// The userinfo of a slot can lag behind or run ahead of its controller: the
+	// table at the start of the demo already describes the slot's last
+	// occupant. The controller's m_steamID is always the current one.
+	steamID := controllerSteamID(controllerEntity)
+	if rp != nil && steamID != 0 && rp.XUID != steamID {
+		rp = &common.PlayerInfo{
+			XUID:   steamID,
+			Name:   controllerEntity.PropertyValueMust("m_iszPlayerName").String(),
+			UserID: rp.UserID,
+		}
+	}
+
+	_, player := p.getOrCreatePlayer(controllerEntityID, rp, steamID)
 	player.Entity = controllerEntity
 	player.EntityID = controllerEntityID
 	player.IsBot = controllerEntity.PropertyValueMust("m_steamID").String() == "0"

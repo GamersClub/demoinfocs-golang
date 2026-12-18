@@ -124,3 +124,58 @@ func TestBindBomb_NilEntityChecks(t *testing.T) {
 		assert.Nil(t, planter, "planter should be nil when not in playersByEntityID map")
 	})
 }
+
+func fakeControllerEntity(id int, steamID uint64, name string) *stfake.Entity {
+	entity := fakePlayerEntity(id)
+	entity.On("PropertyValue", "m_steamID").Return(st.PropertyValue{Any: steamID}, true)
+	entity.On("PropertyValueMust", "m_steamID").Return(st.PropertyValue{Any: steamID})
+	entity.On("PropertyValueMust", "m_iszPlayerName").Return(st.PropertyValue{Any: name})
+
+	return entity
+}
+
+// A slot keeps its controller entity and user ID when a player leaves and
+// another one joins it, and its userinfo can describe either of them. The
+// controller's m_steamID decides who the player is.
+func TestGetOrCreatePlayerFromControllerEntity_SlotTakenOverByAnotherAccount(t *testing.T) {
+	const (
+		first  = uint64(76561199082861442)
+		second = uint64(76561198890677904)
+	)
+
+	p := newParser()
+	// The userinfo at the start of the demo already describes the slot's last occupant.
+	p.rawPlayers[6] = &common.PlayerInfo{XUID: second, Name: "second", UserID: 6}
+
+	pl := p.getOrCreatePlayerFromControllerEntity(fakeControllerEntity(7, first, "first"))
+	assert.Equal(t, first, pl.SteamID64)
+	assert.Equal(t, "first", pl.Name)
+
+	// The first player leaves, the slot's userinfo is updated to them late and
+	// the second player gets the slot's controller entity.
+	p.rawPlayers[6] = &common.PlayerInfo{XUID: first, Name: "first", UserID: 6}
+	pl2 := p.getOrCreatePlayerFromControllerEntity(fakeControllerEntity(7, second, "second"))
+
+	assert.NotSame(t, pl, pl2)
+	assert.Equal(t, second, pl2.SteamID64)
+	assert.Equal(t, "second", pl2.Name)
+	assert.Equal(t, first, pl.SteamID64)
+
+	// A late userinfo of the previous occupant doesn't rename the current one.
+	p.updatePlayerFromRawIfExists(6, common.PlayerInfo{XUID: first, Name: "first", UserID: 6})
+	assert.Equal(t, second, pl2.SteamID64)
+	assert.Equal(t, "second", pl2.Name)
+}
+
+func TestGetOrCreatePlayerFromControllerEntity_SameAccountKeepsPlayer(t *testing.T) {
+	const steamID = uint64(76561199082861442)
+
+	p := newParser()
+	p.rawPlayers[6] = &common.PlayerInfo{XUID: steamID, Name: "player", UserID: 6}
+	ctl := fakeControllerEntity(7, steamID, "player")
+
+	pl := p.getOrCreatePlayerFromControllerEntity(ctl)
+
+	assert.Same(t, pl, p.getOrCreatePlayerFromControllerEntity(ctl))
+	assert.Equal(t, steamID, pl.SteamID64)
+}
